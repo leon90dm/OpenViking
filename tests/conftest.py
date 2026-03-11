@@ -4,6 +4,7 @@
 """Global test fixtures"""
 
 import asyncio
+import json
 import shutil
 from pathlib import Path
 from typing import AsyncGenerator, Generator
@@ -76,6 +77,67 @@ _patch_agfs_grep_if_missing()
 # Test data root directory
 PROJECT_ROOT = Path(__file__).parent.parent
 TEST_TMP_DIR = PROJECT_ROOT / "test_data" / "tmp"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _openviking_test_config(tmp_path_factory):
+    from openviking.models.embedder.base import EmbedResult
+    from openviking_cli.utils.config.embedding_config import EmbeddingConfig
+    from openviking_cli.utils.config.open_viking_config import OpenVikingConfigSingleton
+
+    class _DummyEmbedder:
+        def __init__(self, dimension: int = 3):
+            self._dimension = dimension
+            self.is_sparse = False
+            self.is_hybrid = False
+
+        def get_dimension(self) -> int:
+            return self._dimension
+
+        def embed(self, text: str) -> EmbedResult:
+            seed = float(len(text) % 10) / 10.0
+            return EmbedResult(dense_vector=[seed] * self._dimension)
+
+        def embed_batch(self, texts: list[str]) -> list[EmbedResult]:
+            return [self.embed(t) for t in texts]
+
+    conf_dir = tmp_path_factory.mktemp("openviking_conf")
+    conf_path = conf_dir / "ov.conf"
+    conf_path.write_text(
+        json.dumps(
+            {
+                "storage": {
+                    "workspace": "./data",
+                    "vectordb": {"backend": "local", "name": "context"},
+                    "agfs": {"backend": "local", "mode": "binding-client"},
+                },
+                "embedding": {
+                    "dense": {
+                        "provider": "openai",
+                        "model": "text-embedding-3-small",
+                        "api_key": "test",
+                        "dimension": 3,
+                        "input": "text",
+                    }
+                },
+                "rerank": {
+                    "ak": None,
+                    "sk": None,
+                    "host": "models.bytedance.net:8002",
+                    "model_name": "doubao-seed-rerank",
+                    "model_version": "251028",
+                    "threshold": 0.0,
+                },
+            }
+        )
+    )
+
+    mp = pytest.MonkeyPatch()
+    mp.setenv("OPENVIKING_CONFIG_FILE", str(conf_path))
+    mp.setattr(EmbeddingConfig, "get_embedder", lambda _self: _DummyEmbedder(dimension=3))
+    OpenVikingConfigSingleton.reset_instance()
+    yield
+    mp.undo()
 
 
 @pytest.fixture(scope="session")

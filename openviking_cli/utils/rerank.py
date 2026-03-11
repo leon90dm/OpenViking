@@ -8,6 +8,7 @@ Provides rerank functionality for hierarchical retrieval.
 
 import json
 from typing import List, Optional
+from urllib.parse import urlparse
 
 import requests
 from volcengine.auth.SignerV4 import SignerV4
@@ -46,7 +47,15 @@ class RerankClient:
         """
         self.ak = ak
         self.sk = sk
-        self.host = host
+        raw_host = (host or "").strip()
+        if raw_host.startswith(("http://", "https://")):
+            parsed = urlparse(raw_host)
+            self.scheme = parsed.scheme or "https"
+            self.host = parsed.netloc
+        else:
+            self.scheme = "http"
+            self.host = raw_host
+        self.base_url = f"{self.scheme}://{self.host}"
         self.model_name = model_name
         self.model_version = model_version
 
@@ -59,7 +68,7 @@ class RerankClient:
     ) -> Request:
         """Prepare signed request for VikingDB API."""
         r = Request()
-        r.set_shema("https")
+        r.set_shema(self.scheme)
         r.set_method(method)
         r.set_connection_timeout(10)
         r.set_socket_timeout(30)
@@ -111,7 +120,7 @@ class RerankClient:
 
             response = requests.request(
                 method=req.method,
-                url=f"http://{self.host}{req.path}",
+                url=f"{self.base_url}{req.path}",
                 headers=req.headers,
                 data=req.body,
                 timeout=30,

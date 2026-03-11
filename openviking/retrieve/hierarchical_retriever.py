@@ -26,6 +26,7 @@ from openviking_cli.retrieve.types import (
 )
 from openviking_cli.utils.config import RerankConfig
 from openviking_cli.utils.logger import get_logger
+from openviking_cli.utils.rerank import RerankClient
 
 logger = get_logger(__name__)
 
@@ -68,8 +69,11 @@ class HierarchicalRetriever:
 
         # Initialize rerank client only if config is available
         if rerank_config and rerank_config.is_available():
-            # TODO: Support later - initialize RerankClient here
-            self._rerank_client = None
+            try:
+                self._rerank_client = RerankClient.from_config(rerank_config)
+            except Exception as e:
+                self._rerank_client = None
+                logger.warning("[HierarchicalRetriever] Failed to initialize rerank client: %s", e)
             logger.info(
                 f"[HierarchicalRetriever] Rerank config available, threshold={self.threshold}"
             )
@@ -142,7 +146,9 @@ class HierarchicalRetriever:
         )
 
         # Step 3: Merge starting points
-        starting_points = self._merge_starting_points(query.query, root_uris, global_results)
+        starting_points = self._merge_starting_points(
+            query.query, root_uris, global_results, mode=mode
+        )
 
         # Step 4: Recursive search
         candidates = await self._recursive_search(
@@ -210,11 +216,14 @@ class HierarchicalRetriever:
         if self._rerank_client and mode == RetrieverMode.THINKING:
             for r in global_results:
                 # todo: multi-modal
-                doc = r["abstract"]
+                doc = r.get("abstract", "")
                 docs.append(doc)
             rerank_scores = self._rerank_client.rerank_batch(query, docs)
-            for i, r in enumerate(global_results):
-                points.append((r["uri"], rerank_scores[i]))
+            for r, score in zip(global_results, rerank_scores):
+                points.append((r["uri"], score))
+                seen.add(r["uri"])
+            for r in global_results[len(rerank_scores) :]:
+                points.append((r["uri"], r.get("_score", 0.0)))
                 seen.add(r["uri"])
         else:
             for r in global_results:
@@ -305,7 +314,7 @@ class HierarchicalRetriever:
                 documents = []
                 for r in results:
                     # todo: multi-modal
-                    doc = r["abstract"]
+                    doc = r.get("abstract", "")
                     documents.append(doc)
 
                 rerank_scores = self._rerank_client.rerank_batch(query, documents)
@@ -382,10 +391,15 @@ class HierarchicalRetriever:
         for c in candidates:
             # Read related contexts and get summaries
             relations = []
-            if get_viking_fs():
-                related_uris = await get_viking_fs().get_relations(c.get("uri", ""), ctx=ctx)
+            viking_fs = None
+            try:
+                viking_fs = get_viking_fs()
+            except Exception:
+                viking_fs = None
+            if viking_fs:
+                related_uris = await viking_fs.get_relations(c.get("uri", ""), ctx=ctx)
                 if related_uris:
-                    related_abstracts = await get_viking_fs().read_batch(
+                    related_abstracts = await viking_fs.read_batch(
                         related_uris[: self.MAX_RELATIONS], level="l0", ctx=ctx
                     )
                     for uri in related_uris[: self.MAX_RELATIONS]:

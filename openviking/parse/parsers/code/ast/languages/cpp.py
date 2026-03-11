@@ -207,7 +207,7 @@ class CppExtractor(LanguageExtractor):
 
         siblings = list(root.children)
         top_level = []
-        for idx, child in enumerate(siblings):
+        for _idx, child in enumerate(siblings):
             if child.type == "preproc_include":
                 for sub in child.children:
                     if sub.type in ("string_literal", "system_lib_string"):
