@@ -18,6 +18,7 @@ from openviking_cli.utils.logger import get_logger
 logger = get_logger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+_MOJIBAKE_MARKERS = ("Ã", "Â", "â", "æ", "ç", "ä", "å", "ð", "ï", "¢", "¤", "¥", "è", "é")
 
 
 def parse_json_from_response(response: str) -> Optional[Any]:
@@ -40,7 +41,7 @@ def parse_json_from_response(response: str) -> Optional[Any]:
 
     # Strategy 1: Direct parsing
     try:
-        return json.loads(response)
+        return _normalize_parsed_json(json.loads(response))
     except json.JSONDecodeError:
         pass
 
@@ -49,7 +50,7 @@ def parse_json_from_response(response: str) -> Optional[Any]:
     if match:
         json_str = match.group(1).strip()
         try:
-            return json.loads(json_str)
+            return _normalize_parsed_json(json.loads(json_str))
         except json.JSONDecodeError:
             pass
 
@@ -58,7 +59,7 @@ def parse_json_from_response(response: str) -> Optional[Any]:
     if match:
         json_str = match.group(0)
         try:
-            return json.loads(json_str)
+            return _normalize_parsed_json(json.loads(json_str))
         except json.JSONDecodeError:
             pass
 
@@ -66,13 +67,13 @@ def parse_json_from_response(response: str) -> Optional[Any]:
     try:
         # Fix internal unescaped quote issues
         fixed_response = _fix_json_quotes(response)
-        return json.loads(fixed_response)
+        return _normalize_parsed_json(json.loads(fixed_response))
     except json.JSONDecodeError:
         pass
 
     # Strategy 5: Use json_repair library
     try:
-        return json_repair.loads(response)
+        return _normalize_parsed_json(json_repair.loads(response))
     except (json.JSONDecodeError, ValueError):
         logger.error(f"Failed to parse JSON from response: {response}")
 
@@ -106,6 +107,54 @@ def _fix_json_quotes(json_str: str) -> str:
         return fixed
     except Exception:
         return json_str
+
+
+def _normalize_parsed_json(value: Any) -> Any:
+    """Recursively repair obvious mojibake in parsed JSON string values."""
+    if isinstance(value, dict):
+        return {k: _normalize_parsed_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_parsed_json(item) for item in value]
+    if isinstance(value, str):
+        return _repair_mojibake_text(value)
+    return value
+
+
+def _repair_mojibake_text(text: str) -> str:
+    """Repair UTF-8 text that was accidentally decoded as Latin-1 once."""
+    if not text or not any(marker in text for marker in _MOJIBAKE_MARKERS):
+        return text
+
+    try:
+        repaired = text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+    if repaired == text:
+        return text
+
+    original_signal = _text_signal_score(text)
+    repaired_signal = _text_signal_score(repaired)
+    return repaired if repaired_signal > original_signal else text
+
+
+def _text_signal_score(text: str) -> int:
+    score = 0
+    for char in text:
+        codepoint = ord(char)
+        if 0x4E00 <= codepoint <= 0x9FFF:
+            score += 3
+        elif 0x3040 <= codepoint <= 0x30FF:
+            score += 2
+        elif 0xAC00 <= codepoint <= 0xD7AF:
+            score += 2
+        elif 0x0400 <= codepoint <= 0x04FF:
+            score += 1
+        elif char in "，。！？；：“”‘’（）《》、":
+            score += 2
+        elif char in _MOJIBAKE_MARKERS:
+            score -= 2
+    return score
 
 
 def parse_json_to_model(response: str, model_class: Type[T]) -> Optional[T]:

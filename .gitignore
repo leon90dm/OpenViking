@@ -25,7 +25,7 @@ share/python-wheels/
 MANIFEST
 openviking.egg-info/
 data/
-
+db/
 # Rust
 Cargo.lock
 target/
@@ -162,3 +162,5 @@ test_scripts/
 examples/data/
 openviking/_version.py
 specs/
+
+*.pid
